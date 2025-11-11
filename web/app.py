@@ -92,7 +92,7 @@ def dashboard():
     # Fetch latest 10 records from database """
     with get_db_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT * FROM file_audit ORDER BY created_at DESC LIMIT 15")
+            cur.execute("SELECT * FROM file_audit ORDER BY created_at DESC LIMIT 20")
             files = cur.fetchall()
 
             # Fetch total counts by status (for stats cards)

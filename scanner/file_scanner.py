@@ -4,9 +4,10 @@ Automatically archive files not accessed in >180 days.
 """
 
 import os
+import stat
 import hashlib
-import win32file
-import win32security
+#import win32file
+#import win32security
 from datetime import datetime, timezone, timedelta
 from db.connection import get_db_connection
 from config.settings import settings
@@ -21,6 +22,8 @@ def get_file_owner(filepath: str) -> str:
     Returns:
         str: Owner in format 'DOMAIN\\Username' or 'UNKNOWN' if failed
     """
+    # run on windows
+    """
     try:
         # Get security descriptor with owner info
         sd = win32security.GetFileSecurity(filepath, win32security.OWNER_SECURITY_INFORMATION)
@@ -29,6 +32,15 @@ def get_file_owner(filepath: str) -> str:
         return f"{domain}\\{name}"
     except Exception as e:
         # Log error if needed, but don't crash the scan
+        return "UNKNOWN" """
+
+    # run on ubuntu
+    try:
+        file_stat = os.stat(filepath)
+        uid = file_stat.st_uid
+        import pwd
+        return pwd.getpwuid(uid).pw_name
+    except Exception:
         return "UNKNOWN"
     
 def _compute_file_checksum(file_path, chunk_size=8192):
@@ -75,10 +87,21 @@ def scan_file_server():
     processed_count = 0
     archived_count = 0
 
+    # Get all file from Database (source = fileserver)
+    existing_db_paths = set()
+    with get_db_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("SELECT file_path FROM file_audit WHERE source = 'fileserver'")
+            existing_db_paths = {row['file_path'] for row in cur.fetchall()}
+
+    # file on Disk
+    found_paths = set()
+
     # Walk through all directories and files
     for dirpath, dirnames, filenames in os.walk(root):
         for filename in filenames:
             filepath = os.path.join(dirpath, filename)
+            found_paths.add(filepath)
 
             try:
                 # Skip if file is currently locked/used by another process
@@ -166,6 +189,22 @@ def scan_file_server():
                 print(f"[MISSING] File deleted during scan: {filepath}")
             except Exception as e:
                 print(f"[ERROR] Unexpected error processing {filepath}: {e}")
+
+    # Make Delete if file not found on Disk, but exist on Database
+    deleted_paths = existing_db_paths - found_paths
+    deleted_count = 0
+    if deleted_paths:
+        print(f"[INFO] Making {len(deleted_paths)} missing file as Deleted'...")
+        with get_db_connection() as conn:
+            with conn.cursor() as cur:
+                # Update
+                cur.execute("""
+                    UPDATE file_audit
+                    SET status = 'Deleted', updated_at = CURRENT_TIMESTAMP
+                    WHERE source = 'fileserver' AND file_path = ANY(%s)
+                """, (list(deleted_paths),))
+                deleted_count = cur.rowcount
+            conn.commit()
                 
     print(f"✅ File server scan completed.")
     print(f"   Total files processed: {processed_count}")
